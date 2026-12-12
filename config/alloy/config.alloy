@@ -1,0 +1,70 @@
+// ---------- Logs: all docker containers -> Loki ----------
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "logs" {
+  targets = discovery.docker.containers.targets
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service_name"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+}
+
+loki.source.docker "default" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.logs.output
+  forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
+
+// ---------- Metrics: scrape -> Mimir ----------
+prometheus.scrape "stack" {
+  targets = [
+    {"__address__" = "demo-api:8000", "job" = "demo-api",  "service" = "demo-api"},
+    {"__address__" = "mimir:9009",    "job" = "mimir",     "service" = "mimir"},
+    {"__address__" = "loki:3100",     "job" = "loki",      "service" = "loki"},
+    {"__address__" = "tempo:3200",    "job" = "tempo",     "service" = "tempo"},
+    {"__address__" = "grafana:3000",  "job" = "grafana",   "service" = "grafana"},
+    {"__address__" = "alloy:12345",   "job" = "alloy",     "service" = "alloy"},
+  ]
+  scrape_interval = "15s"
+  forward_to      = [prometheus.remote_write.mimir.receiver]
+}
+
+prometheus.remote_write "mimir" {
+  endpoint {
+    url = "http://mimir:9009/api/v1/push"
+  }
+}
+
+// ---------- Traces: OTLP -> Tempo ----------
+otelcol.receiver.otlp "default" {
+  grpc {
+    endpoint = "0.0.0.0:4317"
+  }
+  http {
+    endpoint = "0.0.0.0:4318"
+  }
+  output {
+    traces = [otelcol.exporter.otlp.tempo.input]
+  }
+}
+
+otelcol.exporter.otlp "tempo" {
+  client {
+    endpoint = "tempo:4317"
+    tls {
+      insecure = true
+    }
+  }
+}

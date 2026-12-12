@@ -1,0 +1,17 @@
+# allowlist: ignore everything, then unignore intended project files
+*
+!.gitignore
+!README.md
+!docker-compose.yml
+!config/
+!config/**
+!demo-api/
+!demo-api/*
+!k6/
+!k6/*
+!models/
+!models/*
+!agent/
+!agent/*
+!scripts/
+!scripts/*
