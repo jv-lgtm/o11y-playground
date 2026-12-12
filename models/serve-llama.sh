@@ -5,6 +5,6 @@
 # NOTE: the model card only tested CUDA (96 GB GPU); Metal is untested.
 # Reduce CTX if you run out of memory.
 set -euo pipefail
-CTX=${CTX:-32768}
+CTX=${CTX:-65536}
 exec llama-server -hf grafanalabs/o11y-1-flash-gguf:Q8_0 --no-mmproj \
   --jinja -ngl 999 -fa on -c "$CTX" --port 8080
