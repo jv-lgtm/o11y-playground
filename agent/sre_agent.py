@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["openai>=1.50", "mcp>=1.2"]
+# dependencies = ["openai>=1.50", "mcp>=1.2,<2"]
 # ///
 """Minimal SRE agent: o11y-1-flash (OpenAI-compatible server) + Grafana MCP (read-only).
 
@@ -16,9 +16,18 @@ from mcp.client.streamable_http import streamablehttp_client
 
 SYSTEM = """You are an SRE assistant with read-only access to Grafana (Mimir metrics, Loki logs, Tempo traces).
 Datasource UIDs: mimir, loki, tempo. Investigate with evidence: check error rate/latency metrics first,
-then logs, then traces; correlate via trace_id. End with: symptom, evidence, probable root cause, next step."""
+then logs, then traces; correlate via trace_id. End with: symptom, evidence, probable root cause, next step.
 
-MAX_STEPS = 15
+Query hints (use valid syntax; do not retry the same malformed query):
+- Loki labels: service, service_name. Logs are JSON lines with fields level, msg, trace_id, error.
+  Valid LogQL: {service="demo-api"} | json | level="error"
+  Aggregate:   sum by (error) (count_over_time({service="demo-api"} | json | level="error" [15m]))
+  LogQL has no `stats` command. Selectors must contain at least one label matcher; never use {}.
+- Prometheus: use rate()/histogram_quantile() over [1m]-[5m]; group with `by (status)` or `by (route)`.
+- Tempo: fetch a trace with a trace_id taken from an error log line.
+- Budget: you have a limited number of steps. After ~8 tool calls, stop exploring and write the final answer."""
+
+MAX_STEPS = 25
 
 
 async def main(question: str):
@@ -43,8 +52,12 @@ async def main(question: str):
                     print(f"-> {tc.function.name}({json.dumps(args)[:200]})", file=sys.stderr)
                     res = await mcp.call_tool(tc.function.name, args)
                     text = "\n".join(c.text for c in res.content if getattr(c, "text", None))
-                    msgs.append({"role": "tool", "tool_call_id": tc.id, "content": text[:20000]})
-            print("Stopped: step limit reached.")
+                    msgs.append({"role": "tool", "tool_call_id": tc.id, "content": text[:6000]})
+            # Out of steps: force a final answer from what has been gathered, with no more tool calls.
+            msgs.append({"role": "user", "content": "Step limit reached. Without calling any more tools, give your "
+                         "best final answer now: symptom, evidence so far, probable root cause, next step."})
+            resp = llm.chat.completions.create(model=model, messages=msgs)
+            print("(step limit reached; partial findings)\n" + (resp.choices[0].message.content or ""))
 
 
 if __name__ == "__main__":

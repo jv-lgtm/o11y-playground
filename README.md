@@ -21,19 +21,46 @@ TraceQL `{ resource.service.name="demo-api" && status=error }`.
 
 ## 3. Run the model (on the host, not in Docker)
 Model: Apache-2.0, Qwen3.8-27B LoRA fine-tune. The GGUF Q8_0 is ~29 GB, so you need roughly 32 GB+ of
-GPU/unified memory. The model card only tested CUDA (96 GB); Metal is untested.
+GPU/unified memory. The model card only tested CUDA (96 GB); Metal is untested by the publisher.
 
     brew install llama.cpp && models/serve-llama.sh      # or models/serve-ollama.sh
+
+Which collection model to use on a Mac: only `o11y-1-flash-gguf` (Q8_0). The BF16 repo (~56 GB) leaves no
+room for the KV cache, and the FP8 repo targets vLLM on CUDA.
+
+**Tested on** an Apple M5 Pro with 64 GB: loads and runs on Metal at roughly 10 tokens/s. With the model at
+~31 GB resident next to the Docker stack, expect heavy swap (~14 GB seen) but no crash. Close other
+memory-heavy apps. To confirm the GPU is in use: `sudo powermetrics --samplers gpu_power -i 1000` or
+Activity Monitor (Cmd+4).
+
+The first start downloads ~30 GB from Hugging Face; if the connection drops three times llama.cpp exits,
+so just rerun the script and it resumes from the cache. `CTX` (context size) defaults to 65536; the agent
+needs more than 32k in long investigations. Lower it (`CTX=32768 models/serve-llama.sh`) if memory is tight.
 
 ## 4. Connect the model to Grafana (read-only)
     scripts/create-mcp-token.sh                           # Viewer token -> .env
     docker compose --profile mcp up -d mcp-grafana
     uv run agent/sre_agent.py "Checkout error rate is up. Find the root cause."
 
+The token script logs in with `admin:admin` by default. If you changed the Grafana admin password, put
+`GRAFANA_USER` and `GRAFANA_PASSWORD` in `.env`; the script reads them and keeps them when it writes the token.
+The agent needs `mcp<2` (pinned in the script header): `mcp` 2.x renamed the HTTP client and breaks it.
+
+Expected run with chaos on (`scripts/chaos.sh errors`): about 9 tool calls and 4-5 minutes at ~10 tokens/s,
+ending with a root cause of `db connection pool exhausted` on `/checkout`. Tool output is trimmed to 6000
+characters per call and, at the step limit (25), the agent prints partial findings instead of stopping silently.
+Turn chaos off afterwards with `scripts/chaos.sh off`.
+
 The MCP server runs with `--disable-write`. The model card says dashboard/alert writes must be
 authorized and reviewed by the surrounding system, so only lift this with a human in the loop.
 Default credentials (admin/admin) are for local use only; ports are exposed on all interfaces
 except MCP (127.0.0.1).
+
+## Troubleshooting
+- **Mimir exits right after start**: ruler storage must be `filesystem` (already set in `config/mimir/mimir.yaml`).
+- **`401` from the token script**: the Grafana admin password was changed; see section 4.
+- **`exceeds the available context size`**: raise `CTX` for the model server, or lower the tool-output cap in the agent.
+- **`Stopped: step limit` with no answer**: older behaviour; the agent now prints partial findings.
 
 ## Extending
 Add Pyroscope for profiles, Grafana alert rules, or use the `-fp8` / BF16 builds with vLLM on a CUDA box.
